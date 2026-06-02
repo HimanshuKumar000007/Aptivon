@@ -29,10 +29,22 @@ import {
   Activity,
   AlertTriangle,
   AlertCircle,
-  Calendar
+  Calendar,
+  GraduationCap
 } from 'lucide-react';
 import { getTodaysMission, getRoadmapProgress } from '../data/dashboardEngine';
 import { completeAndAdvanceMission } from '../data/missionEngine';
+import {
+  startSimulation,
+  submitSimulation,
+  generateExamForecast,
+  getSimulationHistory,
+  getBestSimulation,
+  getAverageSimulation,
+  generateSimulationAnalytics,
+  ExamSimulation,
+  ExamForecast
+} from '../data/examSimulationEngine';
 import { LESSONS, DEFAULT_LESSON } from '../data/lessons';
 import { getQuestionsByTopic, checkAnswer as evaluateQuizAnswer, calculateQuizResult } from '../data/quizEngine';
 import { recordQuizResult, getSubjectMastery, getOverallMastery, getTopicMastery, loadMasteryRecords } from '../data/masteryEngine';
@@ -245,7 +257,126 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
   const [quizAnswers, setQuizAnswers] = useState<any[]>([]);
   const [quizResult, setQuizResult] = useState<any | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'roadmap' | 'practice' | 'mastery' | 'planner'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'roadmap' | 'practice' | 'mastery' | 'planner' | 'simulator'>('dashboard');
+  
+  // Simulation States
+  const [simActive, setSimActive] = useState(false);
+  const [simQuestions, setSimQuestions] = useState<any[]>([]);
+  const [simCurrentIndex, setSimCurrentIndex] = useState(0);
+  const [simAnswers, setSimAnswers] = useState<Record<string, string>>({});
+  const [simTimeRemaining, setSimTimeRemaining] = useState(90 * 60);
+  const [simInstance, setSimInstance] = useState<ExamSimulation | null>(null);
+  const [simFinished, setSimFinished] = useState(false);
+  const [simReport, setSimReport] = useState<ExamSimulation | null>(null);
+  const [simHistory, setSimHistory] = useState<ExamSimulation[]>(() => getSimulationHistory());
+  const [simDifficulty, setSimDifficulty] = useState<"easy" | "medium" | "hard">("medium");
+
+  const simAnswersRef = useRef(simAnswers);
+  const simQuestionsRef = useRef(simQuestions);
+  const simInstanceRef = useRef(simInstance);
+  const simTimeRemainingRef = useRef(simTimeRemaining);
+
+  useEffect(() => {
+    simAnswersRef.current = simAnswers;
+  }, [simAnswers]);
+
+  useEffect(() => {
+    simQuestionsRef.current = simQuestions;
+  }, [simQuestions]);
+
+  useEffect(() => {
+    simInstanceRef.current = simInstance;
+  }, [simInstance]);
+
+  useEffect(() => {
+    simTimeRemainingRef.current = simTimeRemaining;
+  }, [simTimeRemaining]);
+
+  // Timer useEffect with auto-submit
+  useEffect(() => {
+    let timer: any = null;
+    if (simActive && simTimeRemaining > 0 && !simFinished) {
+      timer = setInterval(() => {
+        setSimTimeRemaining((prev) => {
+          if (prev <= 1) {
+            clearInterval(timer);
+            setTimeout(() => {
+              handleAutoSubmit();
+            }, 0);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [simActive, simFinished]);
+
+  const handleAutoSubmit = () => {
+    const currentInstance = simInstanceRef.current;
+    if (!currentInstance) return;
+    const elapsedSeconds = 90 * 60 - simTimeRemainingRef.current;
+    
+    const { simulation: updatedSim, xpEarned, unlockedAchievements } = submitSimulation(
+      currentInstance.id,
+      simAnswersRef.current,
+      simQuestionsRef.current,
+      elapsedSeconds
+    );
+    
+    setSimHistory(getSimulationHistory());
+    setSimReport(updatedSim);
+    setSimFinished(true);
+    setSimActive(false);
+
+    setLevelInfoState(getLevelInfo());
+    setRecentAchievements(getRecentAchievements());
+
+    if (unlockedAchievements.length > 0) {
+      unlockedAchievements.forEach(title => {
+        showToast("Achievement Unlocked!", title, "achievement");
+      });
+    }
+  };
+
+  const handleStartSimulation = (diff: "easy" | "medium" | "hard") => {
+    const { simulation: newSim, questions: newQ } = startSimulation(diff);
+    setSimInstance(newSim);
+    setSimQuestions(newQ);
+    setSimAnswers({});
+    setSimCurrentIndex(0);
+    setSimTimeRemaining(90 * 60);
+    setSimActive(true);
+    setSimFinished(false);
+    setSimReport(null);
+  };
+
+  const handleManualSubmit = () => {
+    if (!simInstance) return;
+    const elapsedSeconds = 90 * 60 - simTimeRemaining;
+    const { simulation: updatedSim, xpEarned, unlockedAchievements } = submitSimulation(
+      simInstance.id,
+      simAnswers,
+      simQuestions,
+      elapsedSeconds
+    );
+    
+    setSimHistory(getSimulationHistory());
+    setSimReport(updatedSim);
+    setSimFinished(true);
+    setSimActive(false);
+
+    setLevelInfoState(getLevelInfo());
+    setRecentAchievements(getRecentAchievements());
+
+    if (unlockedAchievements.length > 0) {
+      unlockedAchievements.forEach(title => {
+        showToast("Achievement Unlocked!", title, "achievement");
+      });
+    }
+  };
   const [targetExamDate, setTargetExamDate] = useState<string>(() => getOrSetExamDate(onboardingData?.timeline));
   const [completedTasks, setCompletedTasks] = useState<Record<string, boolean>>({});
   const [missions, setMissions] = useState<any[]>([]);
@@ -1344,6 +1475,7 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
               { id: 'roadmap', label: 'My Roadmap', icon: Target },
               { id: 'planner', label: 'Study Planner', icon: Calendar },
               { id: 'practice', label: 'Practice Exams', icon: BookOpen },
+              { id: 'simulator', label: 'Exam Simulator', icon: GraduationCap },
               { id: 'mastery', label: 'Skill Mastery', icon: Award },
             ].map((item) => (
               <button
@@ -1395,16 +1527,16 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
         </header>
 
         {/* Dynamic Navigation for Mobile */}
-        <div className="flex md:hidden bg-bg-warm p-1 rounded-full mb-8 border border-brand-navy/5 overflow-x-auto">
-           {['dashboard', 'roadmap', 'planner', 'practice', 'mastery'].map(tab => (
+        <div className="flex md:hidden bg-bg-warm p-1 rounded-full mb-8 border border-brand-navy/5 overflow-x-auto select-none">
+           {['dashboard', 'roadmap', 'planner', 'practice', 'simulator', 'mastery'].map(tab => (
              <button
                key={tab}
                onClick={() => setActiveTab(tab as any)}
-               className={`flex-1 py-2 rounded-full text-xs font-bold capitalize transition-all ${
+               className={`flex-1 py-2 px-3 rounded-full text-xs font-bold capitalize transition-all whitespace-nowrap ${
                  activeTab === tab ? 'bg-brand-navy text-white shadow-sm' : 'text-brand-navy/55'
                }`}
              >
-               {tab}
+               {tab === 'simulator' ? 'Simulator' : tab === 'planner' ? 'Planner' : tab}
              </button>
            ))}
         </div>
@@ -2112,6 +2244,64 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                         )}
                      </div>
 
+                    {/* 🎓 GED Exam Simulator Overview Card */}
+                    <div 
+                      onClick={() => setActiveTab('simulator')}
+                      className="bg-white rounded-[32px] p-6 border border-brand-navy/5 shadow-premium space-y-6 cursor-pointer hover:border-brand-orange/45 hover:shadow-premium-hover transition-all duration-300 relative group overflow-hidden"
+                    >
+                      {/* Gradient glow hover effect */}
+                      <div className="absolute -top-12 -right-12 w-24 h-24 bg-brand-orange/5 group-hover:bg-brand-orange/10 blur-xl rounded-full transition-all duration-300 pointer-events-none" />
+                      
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-full bg-brand-orange/10 flex items-center justify-center text-brand-orange shrink-0">
+                          <GraduationCap className="w-5 h-5" />
+                        </div>
+                        <h3 className="text-base font-bold text-brand-navy group-hover:text-brand-orange transition-colors">🎓 GED Exam Simulator</h3>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="bg-bg-warm/40 group-hover:bg-bg-warm/75 rounded-2xl p-3 border border-brand-navy/5 text-center transition-all">
+                          <div className="text-xl font-black text-brand-navy">
+                            {(() => {
+                              const best = getBestSimulation();
+                              return best ? best.score : '—';
+                            })()}
+                          </div>
+                          <div className="text-[8px] font-black uppercase tracking-widest text-brand-navy/40 mt-1">Best Score</div>
+                        </div>
+
+                        <div className="bg-bg-warm/40 group-hover:bg-bg-warm/75 rounded-2xl p-3 border border-brand-navy/5 text-center transition-all">
+                          <div className="text-xl font-black text-brand-navy">
+                            {getAverageSimulation() ?? '—'}
+                          </div>
+                          <div className="text-[8px] font-black uppercase tracking-widest text-brand-navy/40 mt-1">Avg Score</div>
+                        </div>
+
+                        <div className="bg-bg-warm/40 group-hover:bg-bg-warm/75 rounded-2xl p-3 border border-brand-navy/5 text-center transition-all">
+                          <div className="text-xl font-black text-green-600">
+                            {(() => {
+                              const hist = getSimulationHistory().filter(s => s.completedAt);
+                              if (hist.length === 0) return '0%';
+                              const passes = hist.filter(s => s.passed).length;
+                              return Math.round((passes / hist.length) * 100) + '%';
+                            })()}
+                          </div>
+                          <div className="text-[8px] font-black uppercase tracking-widest text-brand-navy/40 mt-1">Pass Rate</div>
+                        </div>
+
+                        <div className="bg-bg-warm/40 group-hover:bg-bg-warm/75 rounded-2xl p-3 border border-brand-navy/5 text-center transition-all">
+                          <div className="text-xl font-black text-indigo-600">
+                            {getSimulationHistory().filter(s => s.completedAt).length}
+                          </div>
+                          <div className="text-[8px] font-black uppercase tracking-widest text-brand-navy/40 mt-1">Sim Count</div>
+                        </div>
+                      </div>
+                      
+                      <div className="flex justify-between items-center text-xs font-bold text-brand-navy/60 pt-3 border-t border-brand-navy/5 group-hover:text-brand-orange transition-colors">
+                        <span>Go to Simulator</span>
+                        <ArrowRight className="w-4 h-4 transform group-hover:translate-x-1 transition-transform" />
+                      </div>
+                    </div>
 
                     {/* Smart Revision Queue Widget */}
                     <div className="bg-white rounded-[32px] p-6 border border-brand-navy/5 shadow-premium space-y-6">
@@ -3301,6 +3491,457 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                   </div>
                 ))}
               </div>
+            </motion.div>
+          )}
+
+          {/* TAB: EXAM SIMULATOR */}
+          {activeTab === 'simulator' && (
+            <motion.div
+              key="simulator"
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -15 }}
+              className="space-y-10"
+            >
+              {simActive ? (
+                /* ACTIVE TIMED EXAM VIEW */
+                <div className="bg-white rounded-[32px] p-6 md:p-10 border border-brand-navy/5 shadow-premium space-y-8 animate-fade-in text-left">
+                  {/* Exam Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-brand-navy/5">
+                    <div>
+                      <h2 className="text-2xl font-black text-brand-navy">GED Full Simulation Mock</h2>
+                      <div className="flex items-center gap-2 text-xs font-semibold text-brand-navy/55 mt-1">
+                        <span className="capitalize px-2 py-0.5 bg-brand-navy/5 rounded text-brand-navy font-bold">{simDifficulty} Mode</span>
+                        <span>•</span>
+                        <span>40 Questions total</span>
+                      </div>
+                    </div>
+                    
+                    {/* Timer Dial */}
+                    <div className="flex items-center gap-3 px-6 py-3 bg-red-50 text-red-600 rounded-2xl border border-red-100 font-extrabold shadow-sm animate-pulse">
+                      <Clock className="w-5 h-5 text-red-500" />
+                      <span className="text-xl font-mono">
+                        {(() => {
+                          const mins = Math.floor(simTimeRemaining / 60);
+                          const secs = simTimeRemaining % 60;
+                          return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+                        })()}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Question Navigator Grid */}
+                  <div className="space-y-3">
+                    <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest block">Question Navigator</span>
+                    <div className="flex flex-wrap gap-2">
+                      {simQuestions.map((q, idx) => {
+                        const isAnswered = simAnswers[q.id] !== undefined;
+                        const isActive = simCurrentIndex === idx;
+                        return (
+                          <button
+                            key={q.id}
+                            onClick={() => setSimCurrentIndex(idx)}
+                            className={`w-9 h-9 rounded-xl font-bold text-xs transition-all flex items-center justify-center cursor-pointer ${
+                              isActive
+                                ? 'bg-brand-navy text-white shadow-md scale-105'
+                                : isAnswered
+                                  ? 'bg-indigo-50 text-indigo-600 border border-indigo-100 font-extrabold'
+                                  : 'bg-bg-warm/60 hover:bg-bg-warm text-brand-navy/50 border border-transparent'
+                            }`}
+                          >
+                            {idx + 1}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Question Area */}
+                  {simQuestions[simCurrentIndex] && (() => {
+                    const currentQ = simQuestions[simCurrentIndex];
+                    let subjectLabel = "Mathematical Reasoning";
+                    let subjectColor = "bg-blue-50 text-blue-600 border border-blue-100";
+                    if (currentQ.id.startsWith("read_")) {
+                      subjectLabel = "Reasoning Through Language Arts";
+                      subjectColor = "bg-purple-50 text-purple-600 border border-purple-100";
+                    } else if (currentQ.id.startsWith("sci_")) {
+                      subjectLabel = "Science Foundations";
+                      subjectColor = "bg-green-50 text-green-600 border border-green-100";
+                    } else if (currentQ.id.startsWith("soc_")) {
+                      subjectLabel = "Social Studies";
+                      subjectColor = "bg-orange-50 text-orange-600 border border-orange-100";
+                    }
+
+                    return (
+                      <div className="space-y-6">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-[9px] font-black uppercase px-2.5 py-0.5 rounded-md ${subjectColor}`}>
+                            {subjectLabel}
+                          </span>
+                          <span className="text-xs font-bold text-brand-navy/40">
+                            Question {simCurrentIndex + 1} of 40
+                          </span>
+                        </div>
+
+                        <div className="p-6 rounded-3xl bg-bg-warm/30 border border-brand-navy/5">
+                          <p className="text-lg font-bold leading-relaxed text-brand-navy text-left">{currentQ.question}</p>
+                        </div>
+
+                        {/* Options */}
+                        <div className="grid grid-cols-1 gap-3">
+                          {currentQ.options.map((opt: string) => {
+                            const isSelected = simAnswers[currentQ.id] === opt;
+                            return (
+                              <button
+                                key={opt}
+                                onClick={() => {
+                                  setSimAnswers(prev => ({
+                                    ...prev,
+                                    [currentQ.id]: opt
+                                  }));
+                                }}
+                                className={`p-5 rounded-2xl border text-left font-bold text-sm transition-all flex items-center justify-between cursor-pointer group ${
+                                  isSelected
+                                    ? 'bg-brand-navy border-brand-navy text-white shadow-md'
+                                    : 'bg-white border-brand-navy/5 hover:border-brand-navy/20 text-brand-navy/85 hover:bg-bg-warm/25'
+                                }`}
+                              >
+                                <span>{opt}</span>
+                                <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                                  isSelected
+                                    ? 'border-white bg-white text-brand-navy'
+                                    : 'border-brand-navy/15 group-hover:border-brand-navy/30 bg-transparent'
+                                }`}>
+                                  {isSelected && <div className="w-2.5 h-2.5 rounded-full bg-brand-navy" />}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Navigation Footer */}
+                  <div className="flex items-center justify-between pt-6 border-t border-brand-navy/5 flex-wrap gap-4">
+                    <button
+                      onClick={() => setSimCurrentIndex(prev => Math.max(0, prev - 1))}
+                      disabled={simCurrentIndex === 0}
+                      className="px-6 py-3 border border-brand-navy/10 rounded-full font-bold text-sm text-brand-navy/60 hover:text-brand-navy hover:border-brand-navy/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
+                    >
+                      Previous
+                    </button>
+
+                    <div className="flex items-center gap-4">
+                      {simCurrentIndex < 39 ? (
+                        <button
+                          onClick={() => setSimCurrentIndex(prev => Math.min(39, prev + 1))}
+                          className="px-8 py-3.5 bg-brand-navy text-white rounded-full font-extrabold text-sm hover:bg-brand-navy/95 transition-all shadow-md shadow-brand-navy/15 cursor-pointer"
+                        >
+                          Next Question
+                        </button>
+                      ) : (
+                        <button
+                          onClick={handleManualSubmit}
+                          className="px-10 py-3.5 bg-green-600 text-white rounded-full font-black text-sm hover:bg-green-700 transition-all shadow-lg shadow-green-600/10 cursor-pointer"
+                        >
+                          Submit Simulation
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : simFinished && simReport ? (
+                /* PREMIUM REPORT CARD SCREEN */
+                <div className="bg-white rounded-[32px] p-6 md:p-10 border border-brand-navy/5 shadow-premium space-y-10 animate-fade-in relative overflow-hidden text-left">
+                  <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-50/40 blur-[40px] rounded-full pointer-events-none" />
+                  
+                  {/* Status Banner */}
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-8 border-b border-brand-navy/5">
+                    <div>
+                      <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest block">EXAM SIMULATION REPORT</span>
+                      <h2 className="text-3xl font-black text-brand-navy mt-1">Official Mock Outcome</h2>
+                      <p className="text-xs font-semibold text-brand-navy/55 mt-1">Completed on {new Date(simReport.completedAt!).toLocaleString()}</p>
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="text-right">
+                        <span className="text-3xl font-black text-brand-navy block leading-none">{simReport.score}</span>
+                        <span className="text-[9px] font-black text-brand-navy/40 uppercase tracking-wider mt-1 block">GED Score Scale</span>
+                      </div>
+                      <div className={`px-6 py-3 rounded-2xl font-black text-lg shadow-sm border ${
+                        simReport.passed
+                          ? 'bg-green-50 text-green-700 border-green-100'
+                          : 'bg-red-50 text-red-600 border-red-100'
+                      }`}>
+                        {simReport.passed ? 'PASS ✅' : 'FAIL ❌'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Summary Metric Badges */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-bg-warm/30 rounded-2xl p-4 border border-brand-navy/5 text-center">
+                      <span className="text-2xl font-black text-brand-navy block">{simReport.percentage}%</span>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-brand-navy/40 mt-1 block">Accuracy</span>
+                    </div>
+                    <div className="bg-bg-warm/30 rounded-2xl p-4 border border-brand-navy/5 text-center">
+                      <span className="text-2xl font-black text-brand-navy block">{simReport.durationMinutes} min</span>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-brand-navy/40 mt-1 block">Duration Taken</span>
+                    </div>
+                    <div className="bg-bg-warm/30 rounded-2xl p-4 border border-brand-navy/5 text-center">
+                      <span className="text-2xl font-black text-brand-orange block">{simReport.passProbabilityAtStart}%</span>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-brand-navy/40 mt-1 block">Pass Prob at Start</span>
+                    </div>
+                    <div className="bg-bg-warm/30 rounded-2xl p-4 border border-brand-navy/5 text-center">
+                      <span className="text-2xl font-black text-indigo-600 block">{simReport.accuracyPercentage}%</span>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-brand-navy/40 mt-1 block">Prediction Accuracy</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    {/* Subject Breakdown Card */}
+                    <div className="lg:col-span-2 bg-bg-warm/10 border border-brand-navy/5 rounded-[28px] p-6 space-y-6">
+                      <h3 className="text-base font-extrabold text-brand-navy">Subject Breakdown</h3>
+                      <div className="space-y-4">
+                        {[
+                          { name: "Mathematical Reasoning", score: simReport.subjectBreakdown.math, color: "bg-blue-500" },
+                          { name: "Reasoning Thru Language Arts", score: simReport.subjectBreakdown.reading, color: "bg-purple-500" },
+                          { name: "Science Foundations", score: simReport.subjectBreakdown.science, color: "bg-green-500" },
+                          { name: "Social Studies", score: simReport.subjectBreakdown.social, color: "bg-orange-500" }
+                        ].map(sub => (
+                          <div key={sub.name} className="space-y-1.5">
+                            <div className="flex justify-between items-end text-xs font-bold">
+                              <span className="text-brand-navy/85">{sub.name}</span>
+                              <span className="text-brand-navy">{sub.score}%</span>
+                            </div>
+                            <div className="w-full bg-brand-navy/5 h-2.5 rounded-full overflow-hidden">
+                              <div className={`h-full rounded-full ${sub.color}`} style={{ width: `${sub.score}%` }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Analytics Insights */}
+                    {(() => {
+                      const analysis = generateSimulationAnalytics(simReport);
+                      return (
+                        <div className="bg-white border border-brand-navy/5 rounded-[28px] p-6 shadow-sm space-y-6">
+                          <h3 className="text-base font-extrabold text-brand-navy">Analytics Insights</h3>
+                          <div className="space-y-4 text-xs font-bold text-brand-navy/80">
+                            <div>
+                              <span className="text-[9px] uppercase tracking-wider text-brand-navy/40 block">Best Performance</span>
+                              <span className="text-sm font-black text-green-600 block mt-0.5 text-left">{analysis.bestSubject}</span>
+                            </div>
+                            <div className="w-full h-px bg-brand-navy/5" />
+                            <div>
+                              <span className="text-[9px] uppercase tracking-wider text-brand-navy/40 block">Weakest Performance</span>
+                              <span className="text-sm font-black text-red-500 block mt-0.5 text-left">{analysis.weakestSubject}</span>
+                            </div>
+                            <div className="w-full h-px bg-brand-navy/5" />
+                            <div>
+                              <span className="text-[9px] uppercase tracking-wider text-brand-navy/40 block">Time Efficiency</span>
+                              <span className="text-sm font-black text-indigo-600 block mt-0.5 text-left">{analysis.timeEfficiency}</span>
+                            </div>
+                            <div className="w-full h-px bg-brand-navy/5" />
+                            <div>
+                              <span className="text-[9px] uppercase tracking-wider text-brand-navy/40 block">Suggestions</span>
+                              <p className="font-semibold text-brand-navy/60 leading-relaxed mt-1 text-left">
+                                {simReport.passed 
+                                  ? `Excellent mock result! To push your score even higher, prioritize refining your mastery in ${analysis.weakestSubject}.`
+                                  : `To reach passing standards, we suggest intensive study sessions on ${analysis.weakestSubject} and completing targeted diagnostic tests before starting another full simulation.`}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Actions footer */}
+                  <div className="flex items-center justify-between pt-6 border-t border-brand-navy/5">
+                    <span className="text-xs font-semibold text-brand-navy/40">XP Earned: <span className="text-brand-orange font-bold">+{simReport.score > 170 ? 125 : 50} XP</span></span>
+                    <button
+                      onClick={() => {
+                        setSimFinished(false);
+                        setSimReport(null);
+                      }}
+                      className="px-8 py-3.5 bg-brand-navy text-white rounded-full font-black text-sm hover:bg-brand-navy/95 transition-all cursor-pointer"
+                    >
+                      Back to Simulator
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* INACTIVE EXAM SIMULATOR DASHBOARD */
+                <div className="space-y-10 text-left">
+                  <div className="space-y-2">
+                    <h2 className="text-3xl font-black text-brand-navy tracking-tight">🎓 GED Exam Simulator</h2>
+                    <p className="text-sm text-brand-navy/50 font-semibold">Take realistic, timed GED practice tests. Evaluate pass probabilities, predict score trends, and track historical accuracy snapshots.</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    {/* Simulator Controls & Difficulty Selection */}
+                    <div className="lg:col-span-2 bg-white rounded-[32px] p-6 md:p-8 border border-brand-navy/5 shadow-premium space-y-6 flex flex-col justify-between">
+                      <div className="space-y-6">
+                        <h3 className="text-lg font-black text-brand-navy">Start Full Exam</h3>
+                        <p className="text-xs font-semibold text-brand-navy/55 leading-relaxed text-left">
+                          This simulation generates a structured 40-question mock exam based on official subject weights (Math: 15, Reading: 10, Science: 8, Social Studies: 7) under a strict 90-minute ticking limit. Answers are auto-submitted at expiration.
+                        </p>
+
+                        <div className="space-y-3">
+                          <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest block">Choose Difficulty</span>
+                          <div className="grid grid-cols-3 gap-3">
+                            {(["easy", "medium", "hard"] as const).map(diff => (
+                              <button
+                                key={diff}
+                                onClick={() => setSimDifficulty(diff)}
+                                className={`py-3 rounded-2xl font-black text-xs capitalize border transition-all cursor-pointer ${
+                                  simDifficulty === diff
+                                    ? 'bg-brand-navy text-white border-brand-navy shadow-sm'
+                                    : 'bg-white text-brand-navy/60 border-brand-navy/5 hover:border-brand-navy/20'
+                                }`}
+                              >
+                                {diff}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={() => handleStartSimulation(simDifficulty)}
+                        className="w-full py-4 mt-6 bg-brand-orange text-white rounded-full font-black text-lg hover:bg-brand-orange/95 hover:shadow-xl shadow-brand-orange/15 transform active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        Start Timed Simulation
+                        <Play className="w-4 h-4 ml-1 fill-current" />
+                      </button>
+                    </div>
+
+                    {/* Forecast Model Widget */}
+                    {(() => {
+                      const forecast = generateExamForecast();
+                      return (
+                        <div className="bg-white rounded-[32px] p-6 md:p-8 border border-brand-navy/5 shadow-premium space-y-6 relative overflow-hidden text-left">
+                          <div className="absolute top-0 right-0 w-24 h-24 bg-indigo-50/50 blur-[30px] rounded-full pointer-events-none" />
+                          <h3 className="text-lg font-black text-brand-navy">Pass Forecast</h3>
+                          
+                          <div className="space-y-4">
+                            <div className="text-center py-4 bg-bg-warm/30 rounded-2xl border border-brand-navy/5">
+                              <span className="text-3xl font-black text-brand-navy block leading-none">{forecast.predictedScore}</span>
+                              <span className="text-[9px] font-black text-brand-navy/40 uppercase tracking-widest mt-1 block">Predicted Score</span>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex justify-between items-end text-xs font-bold">
+                                <span className="text-brand-navy/60">Pass Probability</span>
+                                <span className="text-brand-navy">{forecast.passProbability}%</span>
+                              </div>
+                              <div className="w-full bg-brand-navy/5 h-2 rounded-full overflow-hidden">
+                                <div className="h-full bg-brand-navy rounded-full" style={{ width: `${forecast.passProbability}%` }} />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex justify-between items-end text-xs font-bold">
+                                <span className="text-brand-navy/60">Model Confidence</span>
+                                <span className="text-brand-navy">{forecast.confidence}%</span>
+                              </div>
+                              <div className="w-full bg-brand-navy/5 h-2 rounded-full overflow-hidden">
+                                <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${forecast.confidence}%` }} />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Summary Metric Dials */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
+                    <div className="bg-white rounded-3xl p-6 border border-brand-navy/5 shadow-premium text-center">
+                      <div className="text-3xl font-black text-brand-navy">
+                        {(() => {
+                          const best = getBestSimulation();
+                          return best ? best.score : '—';
+                        })()}
+                      </div>
+                      <div className="text-[9px] font-black uppercase tracking-widest text-brand-navy/40 mt-1.5">Best Score</div>
+                    </div>
+
+                    <div className="bg-white rounded-3xl p-6 border border-brand-navy/5 shadow-premium text-center">
+                      <div className="text-3xl font-black text-brand-navy">
+                        {getAverageSimulation() ?? '—'}
+                      </div>
+                      <div className="text-[9px] font-black uppercase tracking-widest text-brand-navy/40 mt-1.5">Avg Score</div>
+                    </div>
+
+                    <div className="bg-white rounded-3xl p-6 border border-brand-navy/5 shadow-premium text-center">
+                      <div className="text-3xl font-black text-green-600">
+                        {(() => {
+                          const completed = simHistory.filter(s => s.completedAt);
+                          if (completed.length === 0) return '0%';
+                          const passes = completed.filter(s => s.passed).length;
+                          return Math.round((passes / completed.length) * 100) + '%';
+                        })()}
+                      </div>
+                      <div className="text-[9px] font-black uppercase tracking-widest text-brand-navy/40 mt-1.5">Pass Rate</div>
+                    </div>
+
+                    <div className="bg-white rounded-3xl p-6 border border-brand-navy/5 shadow-premium text-center">
+                      <div className="text-3xl font-black text-indigo-600">
+                        {simHistory.filter(s => s.completedAt).length}
+                      </div>
+                      <div className="text-[9px] font-black uppercase tracking-widest text-brand-navy/40 mt-1.5">Simulations Taken</div>
+                    </div>
+                  </div>
+
+                  {/* Historical Analytics Snapshot List */}
+                  <div className="bg-white rounded-[32px] p-6 md:p-8 border border-brand-navy/5 shadow-premium space-y-6">
+                    <h3 className="text-lg font-black text-brand-navy">Simulation History</h3>
+                    {simHistory.filter(s => s.completedAt).length === 0 ? (
+                      <div className="p-8 bg-bg-warm/30 border border-brand-navy/5 rounded-2xl text-center text-xs font-semibold text-brand-navy/40">
+                        🎓 No simulated exams logged yet. Complete your first mock test above to see historical snapshots!
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-brand-navy/5 max-h-[400px] overflow-y-auto pr-2">
+                        {simHistory
+                          .filter(s => s.completedAt)
+                          .sort((a, b) => new Date(b.completedAt!).getTime() - new Date(a.completedAt!).getTime())
+                          .map(sim => (
+                            <div key={sim.id} className="py-4 first:pt-0 last:pb-0 flex items-center justify-between text-xs font-bold gap-4 flex-wrap">
+                              <div className="text-left">
+                                <span className="text-sm font-black text-brand-navy">GED Mock Score: {sim.score}</span>
+                                <div className="flex items-center gap-2 text-[10px] text-brand-navy/40 uppercase tracking-wider mt-1">
+                                  <span>{new Date(sim.completedAt!).toLocaleDateString()}</span>
+                                  <span>•</span>
+                                  <span className="capitalize">{sim.difficulty}</span>
+                                  <span>•</span>
+                                  <span>{sim.durationMinutes} mins taken</span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-4">
+                                <div className="text-right">
+                                  <span className="text-[10px] text-brand-navy/40 uppercase tracking-wider block">Predictor Accuracy</span>
+                                  <span className="text-brand-navy font-mono">{sim.accuracyPercentage ?? 100}%</span>
+                                </div>
+                                <span className={`px-4 py-2 rounded-xl text-xs font-black uppercase border ${
+                                  sim.passed
+                                    ? 'bg-green-50 text-green-700 border-green-100'
+                                    : 'bg-red-50 text-red-600 border-red-100'
+                                }`}>
+                                  {sim.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </motion.div>
           )}
 

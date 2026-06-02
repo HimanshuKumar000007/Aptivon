@@ -173,6 +173,38 @@ export function generateInsights(): CoachingInsight[] {
     console.error("Failed to append gamification coaching insights:", e);
   }
 
+  // Add exam simulation insights
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const storedSims = window.localStorage.getItem("aptivon_exam_simulations");
+      if (storedSims) {
+        const sims = JSON.parse(storedSims).filter((s: any) => s.completedAt);
+        if (sims.length > 0) {
+          sims.sort((a: any, b: any) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime());
+          const latestSim = sims[0];
+          if (!latestSim.passed) {
+            insights.push({
+              type: "warning",
+              message: "Focus on your weakest subject before attempting another simulation."
+            });
+          } else if (latestSim.score > 170) {
+            insights.push({
+              type: "success",
+              message: "You are performing above the GED passing benchmark."
+            });
+          } else {
+            insights.push({
+              type: "success",
+              message: "You are demonstrating GED-level performance."
+            });
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.error("Failed to append simulation insights:", e);
+  }
+
   // Add roadmap adjustments insights
   try {
     const adjustments = generateRoadmapAdjustments();

@@ -104,6 +104,15 @@ const DEFAULT_ACHIEVEMENTS: Achievement[] = [
     rarity: "legendary",
     unlocked: false,
     unlockedAt: null
+  },
+  {
+    id: "SIMULATION_MASTER",
+    title: "Simulation Master",
+    description: "Pass 5 exam simulations",
+    category: "quiz",
+    rarity: "epic",
+    unlocked: false,
+    unlockedAt: null
   }
 ];
 
@@ -356,6 +365,17 @@ export function checkAchievements(): string[] {
       shouldUnlock = true;
     } else if (ach.id === "LEVEL_10" && xpData.currentLevel >= 10) {
       shouldUnlock = true;
+    } else if (ach.id === "SIMULATION_MASTER") {
+      let passes = 0;
+      if (typeof window !== "undefined" && window.localStorage) {
+        try {
+          const sims = JSON.parse(window.localStorage.getItem("aptivon_exam_simulations") || "[]");
+          passes = sims.filter((s: any) => s.passed && s.completedAt).length;
+        } catch (e) {}
+      }
+      if (passes >= 5) {
+        shouldUnlock = true;
+      }
     }
     
     if (shouldUnlock) {
