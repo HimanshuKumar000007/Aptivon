@@ -80,6 +80,12 @@ import {
   getPredictionBreakdown,
   PassPrediction
 } from '../data/passPredictionEngine';
+import {
+  getDiagnosticRetestStatus,
+  generateRetestQuestions,
+  recordRetestResult,
+  getRetestHistory
+} from '../data/diagnosticRetestEngine';
 
 
 interface QuizQuestion {
@@ -88,6 +94,7 @@ interface QuizQuestion {
   options: string[];
   correct: number;
   explanation: string;
+  topic?: string;
 }
 
 export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardingData?: any, token?: string | null, user?: any, onLogout: () => void }) => {
@@ -309,6 +316,8 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
   const [quizAnswered, setQuizAnswered] = useState(false);
   const [quizScore, setQuizScore] = useState(0);
   const [quizFinished, setQuizFinished] = useState(false);
+  const [retestAnswers, setRetestAnswers] = useState<{ topic: string; isCorrect: boolean }[]>([]);
+  const [activeRetestResult, setActiveRetestResult] = useState<any | null>(null);
 
   // Dynamic Dashboard metrics
   let phase = "Phase 2: Core Mastery";
@@ -333,6 +342,7 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
     roadmapProgress?.completed ?? 0,
     roadmapProgress?.total ?? 0
   );
+  const retestStatus = getDiagnosticRetestStatus();
   const criticalWeakAreas = weakAreas.filter(area => area.mastery < 40);
 
   const dailyFocus = generateDailyFocus();
@@ -966,6 +976,10 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
       setQuizScore(prev => prev + 1);
     }
     setQuizAnswered(true);
+    if (activeQuiz.title === "Diagnostic Retest") {
+      const topicName = currentQ.topic || "General";
+      setRetestAnswers(prev => [...prev, { topic: topicName, isCorrect }]);
+    }
 
     // Track attempt details
     const timeSpent = Math.round((Date.now() - questionStartTime) / 1000);
@@ -1010,6 +1024,16 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
     const isLast = quizQuestionIndex === activeQuiz.questions.length - 1;
     if (isLast) {
       setQuizFinished(true);
+      
+      if (activeQuiz.title === "Diagnostic Retest") {
+        const result = recordRetestResult(retestAnswers);
+        setActiveRetestResult(result);
+        addXP(50);
+        checkAchievements();
+        recordStudyActivity("mission");
+        loadStreakInfo();
+        return;
+      }
       
       // Save mission progress to backend on success
       const missionIdx = activeQuiz.missionIndex;
@@ -1710,7 +1734,109 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                              })()}
                           </div>
                        </div>
-                     )}
+                      )}
+
+                      {/* Diagnostic Retest Engine Widget */}
+                      <div className="bg-white rounded-[32px] p-6 md:p-8 border border-brand-navy/5 shadow-premium space-y-6 animate-fade-in relative overflow-hidden">
+                        {/* Background subtle elements */}
+                        <div className="absolute top-0 right-0 w-24 h-24 bg-brand-orange/5 blur-[30px] rounded-full pointer-events-none" />
+                        
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-full bg-brand-orange/10 flex items-center justify-center">
+                              <Sparkles className="w-5 h-5 text-brand-orange" />
+                            </div>
+                            <h3 className="text-base font-bold text-brand-navy">⚡ Diagnostic Retest Engine</h3>
+                          </div>
+                          <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-full ${
+                            retestStatus.isDue 
+                              ? 'bg-brand-peach text-brand-orange border border-brand-orange/10 animate-pulse' 
+                              : 'bg-green-50 text-green-600 border border-green-100'
+                          }`}>
+                            Status: {retestStatus.isDue ? 'Due' : 'Up to Date'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 items-center">
+                          <div className="space-y-4">
+                            <p className="text-xs font-semibold text-brand-navy/60 leading-relaxed">
+                              {retestStatus.isDue
+                                ? "Evaluate your weak areas to boost your topic mastery levels and refine learning priorities. Retest includes 2 questions per weak area."
+                                : "Your weak area evaluations are current. Keep completing quizzes to trigger the next scheduled evaluation."}
+                            </p>
+                            
+                            <div className="flex flex-wrap gap-4 text-xs font-bold text-brand-navy/70">
+                              <div>
+                                <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Weak Areas Due</span>
+                                <span className="text-lg font-black text-brand-navy">{retestStatus.weakAreas.length}</span>
+                              </div>
+                              <div className="w-px bg-brand-navy/10 self-stretch" />
+                              <div>
+                                <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-sans">Quizzes Done</span>
+                                <span className="text-lg font-black text-brand-navy">{retestStatus.quizzesCompletedSinceLastRetest} / 3</span>
+                              </div>
+                              <div className="w-px bg-brand-navy/10 self-stretch" />
+                              <div>
+                                <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Last Evaluated</span>
+                                <span className="text-lg font-black text-brand-navy">
+                                  {retestStatus.lastRetestAt ? new Date(retestStatus.lastRetestAt).toLocaleDateString() : "Never"}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="bg-bg-warm/30 rounded-3xl p-5 border border-brand-navy/5 space-y-4">
+                            <h4 className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest">Retest Coverage</h4>
+                            {retestStatus.weakAreas.length > 0 ? (
+                              <div className="space-y-2">
+                                {retestStatus.weakAreas.slice(0, 3).map((topic, idx) => (
+                                  <div key={idx} className="flex items-center gap-2 text-xs font-bold text-brand-navy">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-brand-orange" />
+                                    <span className="truncate max-w-[180px]">{topic}</span>
+                                  </div>
+                                ))}
+                                {retestStatus.weakAreas.length > 3 && (
+                                  <div className="text-[10px] font-bold text-brand-navy/40 pl-3.5">
+                                    + {retestStatus.weakAreas.length - 3} more weak areas
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-xs font-bold text-brand-navy/40 py-2">
+                                No weak areas to evaluate! Complete quizzes to find them.
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {retestStatus.weakAreas.length > 0 && (
+                          <div className="pt-4 border-t border-brand-navy/5 flex justify-end gap-3 flex-wrap">
+                            <button
+                              onClick={() => {
+                                const retestQuestions = generateRetestQuestions();
+                                setQuizQuestionIndex(0);
+                                setQuizSelectedOption(null);
+                                setQuizAnswered(false);
+                                setQuizScore(0);
+                                setQuizFinished(false);
+                                setQuestionStartTime(Date.now());
+                                setRetestAnswers([]);
+                                setActiveQuiz({
+                                  title: "Diagnostic Retest",
+                                  questions: retestQuestions
+                                });
+                              }}
+                              className={`px-6 py-3 rounded-full font-bold text-xs cursor-pointer transition-all ${
+                                retestStatus.isDue
+                                  ? 'bg-brand-orange text-white shadow-lg shadow-brand-orange/20 hover:bg-brand-orange/90'
+                                  : 'bg-brand-navy/5 text-brand-navy/60 hover:bg-brand-navy/15'
+                              }`}
+                            >
+                              {retestStatus.isDue ? "Start Recommended Retest" : "Run Manual Retest"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
 
                      {/* Daily Missions */}
                      <section className="space-y-6">
@@ -3062,6 +3188,75 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                       </button>
                     )}
                   </div>
+                </div>
+              ) : activeQuiz.title === "Diagnostic Retest" && activeRetestResult ? (
+                // DIAGNOSTIC RETEST RESULT SUMMARY
+                <div className="text-center py-6 space-y-6 flex flex-col justify-between flex-1">
+                  <div className="space-y-4 animate-fade-in">
+                    <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto shadow-lg ${
+                      activeRetestResult.improvementStatus === 'Improved'
+                        ? 'bg-green-100 text-green-600'
+                        : activeRetestResult.improvementStatus === 'Declined'
+                          ? 'bg-red-100 text-red-600'
+                          : 'bg-indigo-100 text-indigo-600'
+                    }`}>
+                      <Sparkles className="w-10 h-10" />
+                    </div>
+                    <h3 className="text-2xl font-black text-brand-navy">Diagnostic Complete</h3>
+                    <p className="text-brand-navy/55 text-sm font-semibold max-w-sm mx-auto">
+                      Status: <span className={`font-black ${
+                        activeRetestResult.improvementStatus === 'Improved'
+                          ? 'text-green-600'
+                          : activeRetestResult.improvementStatus === 'Declined'
+                            ? 'text-red-600'
+                            : 'text-brand-navy'
+                      }`}>{activeRetestResult.improvementStatus}</span>
+                      <br />
+                      You scored {activeRetestResult.correctAnswers} / {activeRetestResult.totalQuestions} ({activeRetestResult.accuracy}%) on the diagnostic retest.
+                    </p>
+                  </div>
+
+                  <div className="p-4 bg-bg-warm rounded-2xl max-w-xs mx-auto border border-brand-navy/5 flex justify-around w-full">
+                     <div>
+                       <div className={`text-2xl font-black ${activeRetestResult.masteryGain > 0 ? 'text-green-600' : activeRetestResult.masteryGain < 0 ? 'text-red-600' : 'text-brand-navy'}`}>
+                         {activeRetestResult.masteryGain >= 0 ? `+${activeRetestResult.masteryGain}%` : `${activeRetestResult.masteryGain}%`}
+                       </div>
+                       <div className="text-[8px] font-black text-brand-navy/40 uppercase tracking-widest mt-0.5 font-mono">Mastery Gain</div>
+                     </div>
+                     <div className="w-px bg-brand-navy/10" />
+                     <div>
+                       <div className={`text-2xl font-black ${activeRetestResult.passProbabilityGain > 0 ? 'text-indigo-600' : activeRetestResult.passProbabilityGain < 0 ? 'text-red-600' : 'text-brand-navy'}`}>
+                         {activeRetestResult.passProbabilityGain >= 0 ? `+${activeRetestResult.passProbabilityGain}%` : `${activeRetestResult.passProbabilityGain}%`}
+                       </div>
+                       <div className="text-[8px] font-black text-brand-navy/40 uppercase tracking-widest mt-0.5 font-mono">Pass Prob.</div>
+                     </div>
+                  </div>
+
+                  <div className="text-left space-y-2 max-w-xs mx-auto pt-2 max-h-48 overflow-y-auto w-full px-2">
+                    <h4 className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest">Mastery Updates</h4>
+                    {Object.entries(activeRetestResult.masteryUpdates).map(([topic, details]: [string, any]) => (
+                      <div key={topic} className="flex justify-between items-center text-xs font-bold border-b border-brand-navy/5 pb-1">
+                        <span className="text-brand-navy text-ellipsis overflow-hidden whitespace-nowrap max-w-[150px]">{topic}</span>
+                        <span className="text-brand-navy/60 shrink-0">
+                          {details.oldMastery}% → {details.newMastery}% 
+                          <span className={`ml-1.5 font-extrabold ${details.change > 0 ? 'text-green-600' : details.change < 0 ? 'text-red-600' : 'text-brand-navy/40'}`}>
+                            ({details.change >= 0 ? `+${details.change}` : details.change})
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setActiveQuiz(null);
+                      setActiveRetestResult(null);
+                      setRetestAnswers([]);
+                    }}
+                    className="w-full bg-brand-navy text-white py-4 rounded-full font-bold text-sm shadow-xl shadow-brand-navy/10 cursor-pointer"
+                  >
+                    Return to Dashboard
+                  </button>
                 </div>
               ) : (
                 // QUIZ RESULT SUMMARY

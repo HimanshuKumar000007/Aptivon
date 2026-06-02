@@ -85,6 +85,12 @@ export function recordQuizResult(
 
   saveMasteryRecords(records);
 
+  // Increment quizzes completed since last diagnostic retest
+  if (typeof window !== "undefined" && window.localStorage) {
+    const quizzesCount = Number(window.localStorage.getItem("aptivon_quizzes_since_retest") || "0");
+    window.localStorage.setItem("aptivon_quizzes_since_retest", String(quizzesCount + 1));
+  }
+
   // Automatically schedule revision for the topic based on new mastery score
   const revision = scheduleRevision(existing.topic, existing.subject, masteryScore);
   saveRevisionItem(revision);
