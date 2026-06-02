@@ -1,0 +1,35 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  
+  --color-brand-navy: #0A192F;
+  --color-brand-blue-soft: #EBF1FF;
+  --color-brand-orange: #FF7A59;
+  --color-brand-peach: #FFF0ED;
+  --color-bg-warm: #F8F9FA;
+  
+  --animate-float: float 6s ease-in-out infinite;
+}
+
+@keyframes float {
+  0% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+  100% { transform: translateY(0px); }
+}
+
+@layer base {
+  body {
+    @apply bg-bg-warm text-brand-navy font-sans antialiased selection:bg-brand-orange selection:text-white;
+  }
+}
+
+@layer utilities {
+  .glass {
+    @apply bg-white/70 backdrop-blur-md border border-white/20;
+  }
+  .shadow-premium {
+    box-shadow: 0 10px 40px -10px rgba(10, 25, 47, 0.08);
+  }
+}
