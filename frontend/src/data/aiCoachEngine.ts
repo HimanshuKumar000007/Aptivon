@@ -1,6 +1,7 @@
 import { loadMasteryRecords } from "./masteryEngine";
 import { getWeakAreas, getStrongAreas } from "./weakAreaEngine";
 import { generateRecommendations, getRecoveryPlan } from "./adaptiveEngine";
+import { generateRoadmapAdjustments } from "./roadmapAdjustmentEngine";
 
 export interface CoachMessage {
   title: string;
@@ -170,6 +171,40 @@ export function generateInsights(): CoachingInsight[] {
     }
   } catch (e) {
     console.error("Failed to append gamification coaching insights:", e);
+  }
+
+  // Add roadmap adjustments insights
+  try {
+    const adjustments = generateRoadmapAdjustments();
+    
+    // Recovery alerts
+    const recoveryAdjs = adjustments.filter(a => a.action === "insert_recovery").slice(0, 2);
+    for (const adj of recoveryAdjs) {
+      insights.push({
+        type: "warning",
+        message: `${adj.topic} requires immediate attention before advancing.`
+      });
+    }
+
+    // Mastered alerts
+    const masteredAdjs = adjustments.filter(a => a.action === "mark_mastered").slice(0, 2);
+    for (const adj of masteredAdjs) {
+      insights.push({
+        type: "success",
+        message: `Excellent work. ${adj.topic} is now considered mastered.`
+      });
+    }
+
+    // Revision reduction alerts
+    const reductionAdjs = adjustments.filter(a => a.action === "reduce_revision").slice(0, 2);
+    for (const adj of reductionAdjs) {
+      insights.push({
+        type: "success",
+        message: `Your recent improvement in ${adj.topic} reduced revision requirements.`
+      });
+    }
+  } catch (e) {
+    console.error("Failed to append roadmap adjustment insights:", e);
   }
 
   const records = loadMasteryRecords();

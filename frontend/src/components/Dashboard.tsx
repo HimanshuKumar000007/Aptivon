@@ -27,13 +27,15 @@ import {
   Loader2,
   HelpCircle,
   Activity,
-  AlertTriangle
+  AlertTriangle,
+  AlertCircle,
+  Calendar
 } from 'lucide-react';
 import { getTodaysMission, getRoadmapProgress } from '../data/dashboardEngine';
 import { completeAndAdvanceMission } from '../data/missionEngine';
 import { LESSONS, DEFAULT_LESSON } from '../data/lessons';
 import { getQuestionsByTopic, checkAnswer as evaluateQuizAnswer, calculateQuizResult } from '../data/quizEngine';
-import { recordQuizResult, getSubjectMastery, getOverallMastery, getTopicMastery } from '../data/masteryEngine';
+import { recordQuizResult, getSubjectMastery, getOverallMastery, getTopicMastery, loadMasteryRecords } from '../data/masteryEngine';
 import { getWeakAreas, getStrongAreas, getImprovementPriority } from '../data/weakAreaEngine';
 import { generateRecommendations, getRecoveryPlan } from '../data/adaptiveEngine';
 import { calculateReadiness, getReadinessBreakdown } from '../data/readinessEngine';
@@ -86,6 +88,16 @@ import {
   recordRetestResult,
   getRetestHistory
 } from '../data/diagnosticRetestEngine';
+import {
+  getAdjustedRoadmap,
+  getAdjustmentStats,
+  generateRoadmapAdjustments
+} from '../data/roadmapAdjustmentEngine';
+import {
+  getStudyPlan,
+  saveExamDate,
+  getOrSetExamDate
+} from '../data/studyPlannerEngine';
 
 
 interface QuizQuestion {
@@ -233,7 +245,9 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
   const [quizAnswers, setQuizAnswers] = useState<any[]>([]);
   const [quizResult, setQuizResult] = useState<any | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'roadmap' | 'practice' | 'mastery'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'roadmap' | 'practice' | 'mastery' | 'planner'>('dashboard');
+  const [targetExamDate, setTargetExamDate] = useState<string>(() => getOrSetExamDate(onboardingData?.timeline));
+  const [completedTasks, setCompletedTasks] = useState<Record<string, boolean>>({});
   const [missions, setMissions] = useState<any[]>([]);
   const [totalXp, setTotalXp] = useState(0);
   const [levelInfo, setLevelInfoState] = useState<LevelInfo>(() => getLevelInfo());
@@ -351,7 +365,17 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
   const coachingInsights = generateInsights();
   const [motivationMessage] = useState(() => generateMotivationMessage());
 
-  const activeNode = roadmapNodes.find(n => n.status === 'current') || roadmapNodes[0] || {
+  const adjStats = getAdjustmentStats();
+  const currentAdjustments = generateRoadmapAdjustments();
+  const adjustedRoadmapNodes = getAdjustedRoadmap(roadmapNodes);
+  const studyPlan = getStudyPlan(
+    onboardingData,
+    readinessResult?.readinessScore ?? 0,
+    passPrediction?.passProbability ?? 0,
+    roadmapNodes
+  );
+
+  const activeNode = adjustedRoadmapNodes.find(n => n.status === 'current') || adjustedRoadmapNodes[0] || {
     topic: level === 'beginner' 
       ? `GED Foundations: ${pSubj.label} Intro` 
       : (level === 'advanced' ? `${pSubj.label} Exam Simulation Drill` : `${pSubj.label} Core Skills Sprint`),
@@ -793,16 +817,17 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
     refreshGamificationState();
   }, [user?.id]);
 
-  const handleStartMission = () => {
-    const topic = todaysMission?.topic || activeNode.topic || "Math Foundations";
+  const handleStartMission = (customNode?: any) => {
+    const targetNode = customNode || todaysMission || activeNode;
+    const topic = targetNode?.topic || "Math Foundations";
     const lesson = LESSONS[topic] || DEFAULT_LESSON;
     setActiveLesson({
-      id: todaysMission?.id || activeNode.id,
+      id: targetNode?.id || activeNode.id,
       topic,
       content: lesson.content,
-      estimated_minutes: todaysMission?.estimated_minutes || activeNode.estimated_minutes || 15,
-      xp_reward: todaysMission?.xp_reward || activeNode.xp_reward || 20,
-      subject: todaysMission?.subject || activeNode.subject || "Math"
+      estimated_minutes: targetNode?.estimated_minutes || activeNode.estimated_minutes || 15,
+      xp_reward: targetNode?.xp_reward || activeNode.xp_reward || 20,
+      subject: targetNode?.subject || activeNode.subject || "Math"
     });
     setCompletionSuccess(false);
 
@@ -881,42 +906,54 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
     if (!user?.id || !activeLesson || completing) return;
     setCompleting(true);
     try {
+      const isRecovery = activeLesson.id && String(activeLesson.id).startsWith('recovery_');
       if (user.id === "demo-user-id") {
         // Fallback for Demo Mode: manually advance client-side roadmap
-        const updatedNodes = roadmapNodes.map(node => {
-          if (node.topic === activeLesson.topic) {
-            return { ...node, status: 'completed', completed_at: new Date().toISOString() };
-          }
-          if (node.position === activeNode.position + 1) {
-            return { ...node, status: 'current', unlocked_at: new Date().toISOString() };
-          }
-          return node;
-        });
-        setRoadmapNodes(updatedNodes);
-        
-        // Mock progress metrics updates
-        const total = updatedNodes.length;
-        const completed = updatedNodes.filter(n => n.status === 'completed').length;
-        setRoadmapProgress({
-          completed,
-          total,
-          percentage: Math.round((completed / total) * 100),
-          progress: completed / total
-        });
-        
-        // Mock today's mission update
-        const nextActiveNode = updatedNodes.find(n => n.status === 'current');
-        setTodaysMission(nextActiveNode ? {
-          position: nextActiveNode.position,
-          subject: nextActiveNode.subject,
-          topic: nextActiveNode.topic,
-          estimated_minutes: nextActiveNode.estimated_minutes,
-          xp_reward: nextActiveNode.xp_reward,
-          status: nextActiveNode.status
-        } : null);
+        if (!isRecovery) {
+          const updatedNodes = roadmapNodes.map(node => {
+            if (node.topic === activeLesson.topic) {
+              return { ...node, status: 'completed', completed_at: new Date().toISOString() };
+            }
+            if (node.position === activeNode.position + 1) {
+              return { ...node, status: 'current', unlocked_at: new Date().toISOString() };
+            }
+            return node;
+          });
+          setRoadmapNodes(updatedNodes);
+          
+          // Mock progress metrics updates
+          const total = updatedNodes.length;
+          const completed = updatedNodes.filter(n => n.status === 'completed').length;
+          setRoadmapProgress({
+            completed,
+            total,
+            percentage: Math.round((completed / total) * 100),
+            progress: completed / total
+          });
+          
+          // Mock today's mission update
+          const nextActiveNode = updatedNodes.find(n => n.status === 'current');
+          setTodaysMission(nextActiveNode ? {
+            position: nextActiveNode.position,
+            subject: nextActiveNode.subject,
+            topic: nextActiveNode.topic,
+            estimated_minutes: nextActiveNode.estimated_minutes,
+            xp_reward: nextActiveNode.xp_reward,
+            status: nextActiveNode.status
+          } : null);
+        }
         
         // Update dashboard XP and completed counts
-        processGamificationEvent('mission');
+        if (isRecovery) {
+          incrementStat('missionsCompleted');
+          const { levelUp, newLevel } = addXP(25);
+          if (levelUp) {
+            showToast("⭐ Level Up", `Level ${newLevel} Reached`, "levelup");
+          }
+          refreshGamificationState();
+        } else {
+          processGamificationEvent('mission');
+        }
         setDbCompletedCount(prev => (prev === null ? 1 : prev + 1));
       } else {
         // Real authenticated DB update
@@ -930,7 +967,16 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
         ]);
         
         // Update XP/metrics locally so the client feedback aligns
-        processGamificationEvent('mission');
+        if (isRecovery) {
+          incrementStat('missionsCompleted');
+          const { levelUp, newLevel } = addXP(25);
+          if (levelUp) {
+            showToast("⭐ Level Up", `Level ${newLevel} Reached`, "levelup");
+          }
+          refreshGamificationState();
+        } else {
+          processGamificationEvent('mission');
+        }
         setDbCompletedCount(prev => (prev === null ? 1 : prev + 1));
       }
       setCompletionSuccess(true);
@@ -1056,9 +1102,21 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
         setMissions(finalMissions);
         
         // Increment XP & process gamification events
-        processGamificationEvent('mission');
-        const scorePct = Math.round((quizScore / activeQuiz.questions.length) * 100);
-        processGamificationEvent('quiz', scorePct);
+        const isRecoveryMission = missionIdx === 0 && (activeNode as any).isRecovery;
+        if (isRecoveryMission) {
+          incrementStat('missionsCompleted');
+          const { levelUp, newLevel } = addXP(25);
+          if (levelUp) {
+            showToast("⭐ Level Up", `Level ${newLevel} Reached`, "levelup");
+          }
+          const scorePct = Math.round((quizScore / activeQuiz.questions.length) * 100);
+          processGamificationEvent('quiz', scorePct);
+          refreshGamificationState();
+        } else {
+          processGamificationEvent('mission');
+          const scorePct = Math.round((quizScore / activeQuiz.questions.length) * 100);
+          processGamificationEvent('quiz', scorePct);
+        }
         setDbCompletedCount(prev => (prev === null ? 1 : prev + 1));
 
         // API Save
@@ -1095,16 +1153,19 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
           }
         } else {
           // Demo Mode fallback: manually advance local roadmap nodes!
-          const updatedNodes = roadmapNodes.map(node => {
-            if (node.topic === mission.title) {
-              return { ...node, status: 'completed', completed_at: new Date().toISOString() };
-            }
-            if (node.position === activeNode.position + 1) {
-              return { ...node, status: 'current', unlocked_at: new Date().toISOString() };
-            }
-            return node;
-          });
-          setRoadmapNodes(updatedNodes);
+          const isRecovery = activeNode.isRecovery === true;
+          if (!isRecovery) {
+            const updatedNodes = roadmapNodes.map(node => {
+              if (node.topic === mission.title) {
+                return { ...node, status: 'completed', completed_at: new Date().toISOString() };
+              }
+              if (node.position === activeNode.position + 1) {
+                return { ...node, status: 'current', unlocked_at: new Date().toISOString() };
+              }
+              return node;
+            });
+            setRoadmapNodes(updatedNodes);
+          }
 
           recordQuizResult(
             mission.title,
@@ -1281,6 +1342,7 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Layout },
               { id: 'roadmap', label: 'My Roadmap', icon: Target },
+              { id: 'planner', label: 'Study Planner', icon: Calendar },
               { id: 'practice', label: 'Practice Exams', icon: BookOpen },
               { id: 'mastery', label: 'Skill Mastery', icon: Award },
             ].map((item) => (
@@ -1333,8 +1395,8 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
         </header>
 
         {/* Dynamic Navigation for Mobile */}
-        <div className="flex md:hidden bg-bg-warm p-1 rounded-full mb-8 border border-brand-navy/5">
-           {['dashboard', 'roadmap', 'practice', 'mastery'].map(tab => (
+        <div className="flex md:hidden bg-bg-warm p-1 rounded-full mb-8 border border-brand-navy/5 overflow-x-auto">
+           {['dashboard', 'roadmap', 'planner', 'practice', 'mastery'].map(tab => (
              <button
                key={tab}
                onClick={() => setActiveTab(tab as any)}
@@ -1834,6 +1896,93 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                             >
                               {retestStatus.isDue ? "Start Recommended Retest" : "Run Manual Retest"}
                             </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 🧠 Smart Roadmap Adjustments Card */}
+                      <div className="bg-white rounded-[32px] p-6 md:p-8 border border-brand-navy/5 shadow-premium space-y-6 animate-fade-in relative overflow-hidden">
+                        {/* Background subtle elements */}
+                        <div className="absolute top-0 right-0 w-24 h-24 bg-indigo-500/5 blur-[30px] rounded-full pointer-events-none" />
+                        
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-full bg-indigo-500/10 flex items-center justify-center">
+                              <Sparkles className="w-5 h-5 text-indigo-600" />
+                            </div>
+                            <h3 className="text-base font-bold text-brand-navy">🧠 Smart Roadmap Adjustments</h3>
+                          </div>
+                          <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-full ${
+                            adjStats.activeAdjustments > 0 
+                              ? 'bg-indigo-50 text-indigo-600 border border-indigo-100 animate-pulse' 
+                              : 'bg-green-50 text-green-600 border border-green-100'
+                          }`}>
+                            Status: {adjStats.activeAdjustments > 0 ? `${adjStats.activeAdjustments} Active` : 'Optimized'}
+                          </span>
+                        </div>
+
+                        <p className="text-xs font-semibold text-brand-navy/60 leading-relaxed">
+                          AptivonAI adjusts your roadmap in real-time based on assessment performance. Recovery sessions are automatically injected to address weak points.
+                        </p>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-bold text-brand-navy/70 bg-bg-warm/20 rounded-3xl p-4 border border-brand-navy/5">
+                          <div className="text-center sm:text-left">
+                            <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Active Rules</span>
+                            <span className="text-lg font-black text-brand-navy">{adjStats.activeAdjustments}</span>
+                          </div>
+                          <div className="text-center sm:text-left border-l border-brand-navy/10 pl-2">
+                            <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Recovery Sessions</span>
+                            <span className="text-lg font-black text-indigo-600">{adjStats.recoveryMissions}</span>
+                          </div>
+                          <div className="text-center sm:text-left border-l border-brand-navy/10 pl-2">
+                            <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Mastered Topics</span>
+                            <span className="text-lg font-black text-green-600">{adjStats.masteredTopics}</span>
+                          </div>
+                          <div className="text-center sm:text-left border-l border-brand-navy/10 pl-2">
+                            <span className="text-brand-navy/40 font-semibold block uppercase text-[8px] tracking-wider font-mono">Resolved</span>
+                            <span className="text-lg font-black text-brand-navy/60">{adjStats.resolvedAdjustments}</span>
+                          </div>
+                        </div>
+
+                        {currentAdjustments.length > 0 ? (
+                          <div className="space-y-3">
+                            <h4 className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest">Active Adjustments (Sorted by Impact)</h4>
+                            <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
+                              {currentAdjustments.slice(0, 5).map((adj: any) => (
+                                <div key={adj.id} className="flex items-center justify-between p-3 rounded-2xl bg-white border border-brand-navy/5 shadow-sm text-xs gap-3">
+                                  <div className="flex flex-col min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-extrabold text-brand-navy truncate max-w-[150px]">{adj.topic}</span>
+                                      <span className="text-[9px] font-bold text-brand-navy/40 uppercase tracking-wider">({adj.subject})</span>
+                                    </div>
+                                    <span className="text-[10px] text-brand-navy/55 font-semibold mt-0.5 line-clamp-1">{adj.reason}</span>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-md ${
+                                      adj.priority === 'high' 
+                                        ? 'bg-red-50 text-red-600 border border-red-100' 
+                                        : adj.priority === 'medium'
+                                          ? 'bg-amber-50 text-amber-600 border border-amber-100'
+                                          : 'bg-green-50 text-green-600 border border-green-100'
+                                    }`}>
+                                      {adj.priority}
+                                    </span>
+                                    <span className="text-[10px] font-black text-brand-navy/40 bg-brand-navy/5 px-2 py-0.5 rounded-md" title="Impact Score">
+                                      {adj.impactScore}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                              {currentAdjustments.length > 5 && (
+                                <div className="text-[10px] font-bold text-brand-navy/40 text-center pt-1">
+                                  + {currentAdjustments.length - 5} more active adjustments
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-center py-4 bg-green-50/20 rounded-2xl border border-green-100/50">
+                            <span className="text-xs font-bold text-green-600">🎉 Roadmap fully optimized! No recovery sessions required.</span>
                           </div>
                         )}
                       </div>
@@ -2608,8 +2757,13 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
               {/* Game Path Layout */}
               <div className="max-w-[400px] mx-auto py-12 relative flex flex-col items-center space-y-10">
                  <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-3 bg-brand-navy/5 rounded-full z-0" />
-                 {roadmapNodes.map((node, i) => {
+                 {adjustedRoadmapNodes.map((node, i) => {
+                    const isCompleted = node.status === 'completed';
+                    const isActive = node.status === 'current';
+                    const isRecovery = node.isRecovery === true;
+                    
                     const getSubjectIcon = (subjectName: string) => {
+                      if (isRecovery) return AlertCircle;
                       const norm = (subjectName || '').toLowerCase();
                       if (norm.includes('math')) return Calculator;
                       if (norm.includes('reading') || norm.includes('language')) return BookOpen;
@@ -2617,8 +2771,6 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                       return Globe; // Social Studies
                     };
                     const IconComponent = getSubjectIcon(node.subject);
-                    const isCompleted = node.status === 'completed';
-                    const isActive = node.status === 'current';
                     
                     const offsetStyles = [
                       '-translate-x-6',
@@ -2629,41 +2781,459 @@ export const Dashboard = ({ onboardingData, token, user, onLogout }: { onboardin
                     ];
                     const styleIdx = i % offsetStyles.length;
                     
+                    let bgStyle = 'bg-brand-navy/10 text-brand-navy/30 cursor-not-allowed';
+                    if (isCompleted) {
+                      bgStyle = 'bg-green-500 text-white shadow-green-500/25';
+                    } else if (isActive) {
+                      if (isRecovery) {
+                        bgStyle = 'bg-amber-500 text-white shadow-amber-500/30 animate-pulse ring-4 ring-amber-500/10';
+                      } else {
+                        bgStyle = 'bg-brand-orange text-white shadow-brand-orange/30 animate-pulse ring-4 ring-brand-orange/10';
+                      }
+                    } else if (isRecovery) {
+                      bgStyle = 'bg-amber-100 text-amber-600/40 border border-amber-200/30 cursor-not-allowed';
+                    }
+                    
                     return (
-                      <div key={node.position} className={`relative z-10 flex flex-col items-center transform ${offsetStyles[styleIdx]}`}>
+                      <div key={`${node.id || node.position}_${i}`} className={`relative z-10 flex flex-col items-center transform ${offsetStyles[styleIdx]}`}>
                         <div 
                           onClick={() => {
                             if (isActive) {
-                              handleStartMission();
+                              handleStartMission(node);
                             }
                           }}
-                          className={`w-20 h-20 rounded-full flex items-center justify-center border-4 border-white cursor-pointer transition-all shadow-lg hover:scale-105 ${
-                            isCompleted 
-                              ? 'bg-green-500 text-white shadow-green-500/25' 
-                              : isActive 
-                                ? 'bg-brand-orange text-white shadow-brand-orange/30 animate-pulse ring-4 ring-brand-orange/10' 
-                                : 'bg-brand-navy/10 text-brand-navy/30 cursor-not-allowed'
-                          }`}
+                          className={`w-20 h-20 rounded-full flex items-center justify-center border-4 border-white cursor-pointer transition-all shadow-lg hover:scale-105 ${bgStyle}`}
                         >
                           <IconComponent className="w-8 h-8" />
                           
                           {isActive && (
-                            <div className="absolute -top-10 bg-brand-navy text-white text-[9px] font-black uppercase px-2.5 py-1 rounded-xl shadow-lg whitespace-nowrap animate-bounce">
-                              Study Now
-                              <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-brand-navy" />
+                            <div className={`absolute -top-10 text-white text-[9px] font-black uppercase px-2.5 py-1 rounded-xl shadow-lg whitespace-nowrap animate-bounce ${
+                              isRecovery ? 'bg-amber-600 shadow-amber-600/20' : 'bg-brand-navy'
+                            }`}>
+                              {isRecovery ? '⚠ Recovery Session' : 'Study Now'}
+                              <div className={`absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent ${
+                                isRecovery ? 'border-t-amber-600' : 'border-t-brand-navy'
+                              }`} />
                             </div>
                           )}
                         </div>
                         <div className="mt-2 text-center">
-                          <div className="text-xs font-black text-brand-navy leading-tight">{node.topic}</div>
-                          <div className="text-[9px] font-black text-brand-navy/40 uppercase tracking-widest mt-0.5">
-                            {isCompleted ? "Mastered" : isActive ? "Next Up" : "Locked"}
+                          <div className="text-xs font-black text-brand-navy leading-tight">
+                            {isRecovery && <span className="text-amber-600 font-extrabold mr-1">[Recovery]</span>}
+                            {node.topic}
+                          </div>
+                          <div className={`text-[9px] font-black uppercase tracking-widest mt-0.5 ${
+                             isRecovery && isActive ? 'text-amber-600' : 'text-brand-navy/40'
+                          }`}>
+                            {isCompleted ? "Mastered" : isActive ? (isRecovery ? "⚠ Recovery" : "Next Up") : "Locked"}
                           </div>
                         </div>
                       </div>
                     );
                   })}
               </div>
+            </motion.div>
+          )}
+
+          {/* TAB: STUDY PLANNER */}
+          {activeTab === 'planner' && (
+            <motion.div
+              key="planner"
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -15 }}
+              className="space-y-8"
+            >
+              <div className="text-center max-w-xl mx-auto space-y-3">
+                <span className="text-brand-orange text-xs font-black uppercase tracking-widest">Personal Study Manager</span>
+                <h2 className="text-3xl md:text-4xl font-black text-brand-navy leading-none tracking-tight">📅 Study Planner</h2>
+                <p className="text-sm text-brand-navy/50 font-semibold">Your daily workload and countdown are tailored automatically to guarantee exam readiness.</p>
+              </div>
+
+              {/* Target Exam Date Picker */}
+              <div className="flex flex-col sm:flex-row justify-between items-center bg-white rounded-3xl p-6 border border-brand-navy/5 shadow-sm gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-brand-navy/5 flex items-center justify-center text-brand-navy/60">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-brand-navy">Target Exam Date</h4>
+                    <p className="text-[10px] font-semibold text-brand-navy/55">Adjust your date to automatically adapt workloads.</p>
+                  </div>
+                </div>
+                <input
+                  type="date"
+                  value={targetExamDate}
+                  onChange={(e) => {
+                    const newDate = e.target.value;
+                    if (newDate) {
+                      setTargetExamDate(newDate);
+                      saveExamDate(newDate);
+                    }
+                  }}
+                  className="px-4 py-2 border border-brand-navy/10 rounded-xl text-xs font-bold text-brand-navy focus:outline-none focus:border-brand-navy cursor-pointer bg-bg-warm/30"
+                />
+              </div>
+
+              {/* Upper Stats: Countdown, Study Load, Confidence */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                
+                {/* Countdown Card */}
+                <div className="bg-white rounded-[32px] p-6 border border-brand-navy/5 shadow-sm flex flex-col justify-between relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-16 h-16 bg-brand-orange/5 blur-[25px] rounded-full" />
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest">Exam Countdown</span>
+                      <span className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-md ${
+                        studyPlan.examCountdown.paceAssessment === 'On Track'
+                          ? 'bg-green-50 text-green-600 border border-green-100'
+                          : studyPlan.examCountdown.paceAssessment === 'Behind'
+                            ? 'bg-red-50 text-red-600 border border-red-100 animate-pulse'
+                            : 'bg-amber-50 text-amber-600 border border-amber-100'
+                      }`}>
+                        {studyPlan.examCountdown.paceAssessment}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-4xl font-black text-brand-navy">{studyPlan.examCountdown.daysRemaining} Days</div>
+                      <p className="text-[10px] text-brand-navy/40 font-mono">Until your exam on {new Date(targetExamDate).toLocaleDateString()}</p>
+                    </div>
+                  </div>
+                  <div className="pt-4 border-t border-brand-navy/5 flex justify-between items-center text-xs font-bold text-brand-navy/70 mt-4">
+                    <div>
+                      <span className="text-brand-navy/40 text-[8px] uppercase block">Recommended</span>
+                      <span>{studyPlan.examCountdown.recommendedDailyMinutes} mins/day</span>
+                    </div>
+                    <div className="w-px bg-brand-navy/10 h-6" />
+                    <div>
+                      <span className="text-brand-navy/40 text-[8px] uppercase block">Current Speed</span>
+                      <span>{studyPlan.examCountdown.currentDailyMinutes} mins/day</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Study Load Card */}
+                <div className="bg-white rounded-[32px] p-6 border border-brand-navy/5 shadow-sm flex flex-col justify-between relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-16 h-16 bg-indigo-500/5 blur-[25px] rounded-full" />
+                  <div className="space-y-4">
+                    <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest block">Study Load Profile</span>
+                    <div className="flex items-center gap-3">
+                      <div className="relative w-16 h-16 flex items-center justify-center rounded-full bg-indigo-50 border-4 border-indigo-100 text-indigo-600 font-black text-lg">
+                        {studyPlan.studyLoadScore}
+                      </div>
+                      <div>
+                        <div className="text-xl font-black text-brand-navy">{studyPlan.studyLoadLabel}</div>
+                        <p className="text-[10px] font-semibold text-brand-navy/55 leading-tight mt-0.5">Calculated from proximity, weak areas, and active recovery targets.</p>
+                      </div>
+                    </div>
+                  </div>
+                  {studyPlan.burnoutProtected && (
+                    <div className="mt-4 p-2 bg-green-50 border border-green-100 rounded-xl flex items-center gap-2 text-[10px] font-bold text-green-700">
+                      <Sparkles className="w-3.5 h-3.5 text-green-600 shrink-0" />
+                      <span>Burnout Shield Active! Workload reduced.</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Planner Confidence Card */}
+                <div className="bg-white rounded-[32px] p-6 border border-brand-navy/5 shadow-sm flex flex-col justify-between relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-16 h-16 bg-green-500/5 blur-[25px] rounded-full" />
+                  <div className="space-y-4">
+                    <span className="text-[10px] font-black text-brand-navy/40 uppercase tracking-widest block">Planner Confidence</span>
+                    <div className="flex items-center gap-3">
+                      <div className="relative w-16 h-16 flex items-center justify-center rounded-full bg-green-50 border-4 border-green-100 text-green-600 font-black text-lg">
+                        {studyPlan.plannerConfidence}%
+                      </div>
+                      <div>
+                        <div className="text-xl font-black text-brand-navy">Highly Adaptive</div>
+                        <p className="text-[10px] font-semibold text-brand-navy/55 leading-tight mt-0.5">Increases as you take more quizzes, retests, and mastery records.</p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pt-4 text-[9px] font-bold text-brand-navy/40 flex items-center gap-1 border-t border-brand-navy/5 mt-4">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />
+                    Based on {Object.keys(loadMasteryRecords()).length} topic data points.
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Catch-Up Banner */}
+              {studyPlan.catchUpPlan && (
+                <div className={`p-5 rounded-3xl border flex items-center gap-4 flex-wrap md:flex-nowrap ${
+                  studyPlan.catchUpPlan.urgency === 'critical'
+                    ? 'bg-red-50 border-red-100 text-red-800'
+                    : 'bg-amber-50 border-amber-100 text-amber-800'
+                }`}>
+                  <div className="w-12 h-12 rounded-2xl bg-white flex items-center justify-center shrink-0 shadow-sm">
+                    <AlertTriangle className={`w-6 h-6 ${
+                      studyPlan.catchUpPlan.urgency === 'critical' ? 'text-red-600' : 'text-amber-600'
+                    }`} />
+                  </div>
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <h4 className="text-sm font-black uppercase tracking-wider">{studyPlan.catchUpPlan.title}</h4>
+                    <p className="text-xs font-semibold opacity-75">{studyPlan.catchUpPlan.description}</p>
+                    <p className="text-[10px] font-bold mt-1">Recommended: {studyPlan.catchUpPlan.recommendedAction}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Today's & Tomorrow's Side-By-Side Plan Panels */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                
+                {/* Today's Workload Panel */}
+                <div className="bg-white rounded-[36px] p-6 md:p-8 border border-brand-navy/5 shadow-sm space-y-6">
+                  <div className="flex items-center justify-between pb-3 border-b border-brand-navy/5">
+                    <div>
+                      <h3 className="text-xl font-black text-brand-navy">Today's Focus</h3>
+                      <p className="text-[10px] text-brand-navy/40 font-semibold mt-0.5">Complete to maintain streak and advance roadmap.</p>
+                    </div>
+                    <span className="text-[10px] font-black text-brand-navy/40 bg-brand-navy/5 px-3 py-1 rounded-full uppercase tracking-wider">
+                      {Math.max(0, studyPlan.examCountdown.currentDailyMinutes)} mins estimated
+                    </span>
+                  </div>
+
+                  <div className="space-y-6">
+                    {/* MUST DO */}
+                    {studyPlan.today.mustDo.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-red-600 uppercase tracking-widest block bg-red-50 border border-red-100/50 w-max px-2.5 py-0.5 rounded-md">MUST DO</span>
+                        <div className="space-y-2">
+                          {studyPlan.today.mustDo.map((task) => (
+                            <div 
+                              key={task.id} 
+                              onClick={() => setCompletedTasks(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+                              className={`p-4 rounded-2xl border transition-all cursor-pointer flex gap-3 items-start ${
+                                completedTasks[task.id] 
+                                  ? 'bg-green-50/40 border-green-200 text-green-800 line-through opacity-70' 
+                                  : 'bg-white border-brand-navy/5 hover:border-brand-navy/15 text-brand-navy'
+                              }`}
+                            >
+                              <input 
+                                type="checkbox" 
+                                checked={!!completedTasks[task.id]} 
+                                onChange={() => {}} 
+                                className="mt-1 cursor-pointer"
+                              />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className={`text-[10px] font-semibold leading-relaxed ${completedTasks[task.id] ? 'text-green-700/60' : 'text-brand-navy/55'}`}>
+                                  {task.reason}
+                                </p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* SHOULD DO */}
+                    {studyPlan.today.shouldDo.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-brand-orange uppercase tracking-widest block bg-brand-peach border border-brand-orange/15 w-max px-2.5 py-0.5 rounded-md">SHOULD DO</span>
+                        <div className="space-y-2">
+                          {studyPlan.today.shouldDo.map((task) => (
+                            <div 
+                              key={task.id} 
+                              onClick={() => setCompletedTasks(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+                              className={`p-4 rounded-2xl border transition-all cursor-pointer flex gap-3 items-start ${
+                                completedTasks[task.id] 
+                                  ? 'bg-green-50/40 border-green-200 text-green-800 line-through opacity-70' 
+                                  : 'bg-white border-brand-navy/5 hover:border-brand-navy/15 text-brand-navy'
+                              }`}
+                            >
+                              <input 
+                                type="checkbox" 
+                                checked={!!completedTasks[task.id]} 
+                                onChange={() => {}} 
+                                className="mt-1 cursor-pointer"
+                              />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className={`text-[10px] font-semibold leading-relaxed ${completedTasks[task.id] ? 'text-green-700/60' : 'text-brand-navy/55'}`}>
+                                  {task.reason}
+                                </p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* BONUS TASKS */}
+                    {studyPlan.today.bonusTasks.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-indigo-600 uppercase tracking-widest block bg-indigo-50 border border-indigo-100 w-max px-2.5 py-0.5 rounded-md">BONUS</span>
+                        <div className="space-y-2">
+                          {studyPlan.today.bonusTasks.map((task) => (
+                            <div 
+                              key={task.id} 
+                              onClick={() => setCompletedTasks(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+                              className={`p-4 rounded-2xl border border-dashed transition-all cursor-pointer flex gap-3 items-start ${
+                                completedTasks[task.id] 
+                                  ? 'bg-green-50/40 border-green-200 text-green-800 line-through opacity-70' 
+                                  : 'bg-white border-brand-navy/10 hover:border-indigo-600/30 hover:bg-indigo-50/5 text-brand-navy'
+                              }`}
+                            >
+                              <input 
+                                type="checkbox" 
+                                checked={!!completedTasks[task.id]} 
+                                onChange={() => {}} 
+                                className="mt-1 cursor-pointer"
+                              />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className={`text-[10px] font-semibold leading-relaxed ${completedTasks[task.id] ? 'text-green-700/60' : 'text-brand-navy/55'}`}>
+                                  {task.reason}
+                                </p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Tomorrow's Workload Panel */}
+                <div className="bg-white rounded-[36px] p-6 md:p-8 border border-brand-navy/5 shadow-sm space-y-6">
+                  <div className="flex items-center justify-between pb-3 border-b border-brand-navy/5">
+                    <div>
+                      <h3 className="text-xl font-black text-brand-navy">Tomorrow's Focus</h3>
+                      <p className="text-[10px] text-brand-navy/40 font-semibold mt-0.5">Preview of tomorrow's study milestones.</p>
+                    </div>
+                    <span className="text-[10px] font-black text-brand-navy/40 bg-brand-navy/5 px-3 py-1 rounded-full uppercase tracking-wider">
+                      Forecast
+                    </span>
+                  </div>
+
+                  <div className="space-y-6">
+                    {/* MUST DO */}
+                    {studyPlan.tomorrow.mustDo.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-red-600/60 uppercase tracking-widest block bg-red-50/50 border border-red-100/30 w-max px-2.5 py-0.5 rounded-md">MUST DO</span>
+                        <div className="space-y-2 opacity-80">
+                          {studyPlan.tomorrow.mustDo.map((task) => (
+                            <div key={task.id} className="p-4 rounded-2xl border border-brand-navy/5 bg-white text-brand-navy flex gap-3 items-start">
+                              <Clock className="w-4 h-4 text-brand-navy/40 mt-0.5" />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className="text-[10px] font-semibold text-brand-navy/55 leading-relaxed">{task.reason}</p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* SHOULD DO */}
+                    {studyPlan.tomorrow.shouldDo.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-brand-orange/60 uppercase tracking-widest block bg-brand-peach/50 border border-brand-orange/10 w-max px-2.5 py-0.5 rounded-md">SHOULD DO</span>
+                        <div className="space-y-2 opacity-80">
+                          {studyPlan.tomorrow.shouldDo.map((task) => (
+                            <div key={task.id} className="p-4 rounded-2xl border border-brand-navy/5 bg-white text-brand-navy flex gap-3 items-start">
+                              <Clock className="w-4 h-4 text-brand-navy/40 mt-0.5" />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className="text-[10px] font-semibold text-brand-navy/55 leading-relaxed">{task.reason}</p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* BONUS TASKS */}
+                    {studyPlan.tomorrow.bonusTasks.length > 0 && (
+                      <div className="space-y-3">
+                        <span className="text-[9px] font-black text-indigo-600/60 uppercase tracking-widest block bg-indigo-50/50 border border-indigo-100/30 w-max px-2.5 py-0.5 rounded-md">BONUS</span>
+                        <div className="space-y-2 opacity-85">
+                          {studyPlan.tomorrow.bonusTasks.map((task) => (
+                            <div key={task.id} className="p-4 rounded-2xl border border-dashed border-brand-navy/10 bg-white text-brand-navy flex gap-3 items-start">
+                              <Clock className="w-4 h-4 text-brand-navy/40 mt-0.5" />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-black truncate">{task.topic}</span>
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-brand-navy/5 text-brand-navy/40 rounded-md">({task.subject})</span>
+                                </div>
+                                <p className="text-[10px] font-semibold text-brand-navy/55 leading-relaxed">{task.reason}</p>
+                              </div>
+                              <span className="text-[10px] font-black shrink-0 text-brand-navy/40">{task.durationMinutes}m</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Weekly Calendar Schedule */}
+              <div className="bg-white rounded-[36px] p-6 md:p-8 border border-brand-navy/5 shadow-sm space-y-6">
+                <div className="pb-3 border-b border-brand-navy/5">
+                  <h3 className="text-xl font-black text-brand-navy">Weekly Schedule</h3>
+                  <p className="text-[10px] text-brand-navy/40 font-semibold mt-0.5">Visual representation of focal subjects over the next 7 days.</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
+                  {studyPlan.weeklyPlan.map((dayPlan, i) => {
+                    const isMath = dayPlan.subject.toLowerCase() === 'math';
+                    const isReading = dayPlan.subject.toLowerCase().includes('reading') || dayPlan.subject.toLowerCase().includes('language');
+                    const isScience = dayPlan.subject.toLowerCase() === 'science';
+                    
+                    let bgCol = 'bg-amber-50/50 border-amber-100 text-amber-900';
+                    let badgeCol = 'bg-amber-100 text-amber-700';
+                    if (isMath) {
+                      bgCol = 'bg-blue-50/50 border-blue-100 text-blue-900';
+                      badgeCol = 'bg-blue-100 text-blue-700';
+                    } else if (isReading) {
+                      bgCol = 'bg-purple-50/50 border-purple-100 text-purple-900';
+                      badgeCol = 'bg-purple-100 text-purple-700';
+                    } else if (isScience) {
+                      bgCol = 'bg-green-50/50 border-green-100 text-green-900';
+                      badgeCol = 'bg-green-100 text-green-700';
+                    }
+
+                    return (
+                      <div key={i} className={`p-4 rounded-2xl border text-center flex flex-col justify-between min-h-[140px] ${bgCol}`}>
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-black uppercase opacity-55">{dayPlan.day}</span>
+                          <span className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-full block mx-auto w-max ${badgeCol}`}>
+                            {dayPlan.subject}
+                          </span>
+                        </div>
+                        <div className="py-2 text-[11px] font-extrabold truncate" title={dayPlan.topic}>
+                          {dayPlan.topic}
+                        </div>
+                        <span className="text-[9px] font-black opacity-40">{dayPlan.durationMinutes}m session</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
             </motion.div>
           )}
 
